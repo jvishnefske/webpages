@@ -54,12 +54,12 @@ def csrf_probe_view():
     webpages_app.add_url_rule(CSRF_PROBE_PATH, "csrf_probe", lambda: "accepted", methods=["POST"])
 
 
-@pytest.fixture()
+@pytest.fixture
 def post_view():
     return CSRF_PROBE_PATH
 
 
-@pytest.fixture()
+@pytest.fixture
 def app():
     from webpages import app as webpages_app
     from webpages import db
@@ -72,12 +72,12 @@ def app():
         db.session.remove()
 
 
-@pytest.fixture()
+@pytest.fixture
 def client(app):
     return app.test_client()
 
 
-@pytest.fixture()
+@pytest.fixture
 def wa_api(monkeypatch):
     from webpages import routes
 
