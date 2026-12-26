@@ -1,9 +1,8 @@
 #!/usr/bin/python3
+"""Recreate the database tables (drops any existing data)."""
 
-from vinylcut import db
+from webpages import app, db
 
-try:
+with app.app_context():
     db.drop_all()
-except:
-    pass
-db.create_all()
+    db.create_all()

@@ -1,76 +1,92 @@
-from flask import render_template, flash, request, redirect, url_for, send_from_directory, g
-from werkzeug.utils import secure_filename
-from flask_api import status
-import os
-import json
+import configparser
+import logging
+import time
+
+from flask import abort, jsonify, render_template
 
 from webpages import app, db
 from webpages.models import FileInfo
-
-import logging, time, traceback, os, sys
-import configparser
-
 from wildapricot_api import WaApiClient
 
+log = logging.getLogger(__name__)
+
+REGISTER_URL = "https://makeict.wildapricot.org/event-{event_id}"
+NO_FILE_SELECTED = "No file selected"
+CONNECT_ATTEMPTS = 3
+CONNECT_RETRY_SECONDS = 5
 
 WA_API = WaApiClient()
 
-config = configparser.SafeConfigParser()
+config = configparser.ConfigParser()
 config.read('config.ini')
+
+
+def connect_api():
+    """Authenticate with Wild Apricot, or answer 503 when it stays unreachable."""
+    api_key = config.get('api', 'key', fallback=None)
+    if not api_key:
+        log.error("config.ini has no [api] key; cannot reach Wild Apricot")
+        abort(503)
+    for attempt in range(1, CONNECT_ATTEMPTS + 1):
+        if WA_API.ConnectAPI(api_key):
+            return
+        if attempt < CONNECT_ATTEMPTS:
+            time.sleep(CONNECT_RETRY_SECONDS)
+    abort(503)
+
+
+def get_active_file():
+    """Name of the most recently selected file, or a placeholder."""
+    latest = db.session.execute(
+        db.select(FileInfo).order_by(FileInfo.id.desc()).limit(1)
+    ).scalar_one_or_none()
+    if latest is None or not latest.selected_file:
+        return NO_FILE_SELECTED
+    return latest.selected_file
+
+
+def instructor_from_tags(tags):
+    """Instructor name from the first "label:name" event tag, if any."""
+    for tag in tags or ():
+        _, separator, rest = str(tag).partition(':')
+        if separator:
+            return rest.split(':', 1)[0]
+    return None
+
+
+def public_events(events):
+    """Upcoming events for the public list, soonest first."""
+    event_list = []
+    for event in sorted(events, key=lambda item: item['StartDate']):
+        if event['AccessLevel'] == 'AdminOnly' or 'test' in event['Name'].lower():
+            continue
+        start_date = WA_API.WADateToDateTime(event['StartDate'])
+        event_list.append({
+            "Id": event["Id"],
+            "Name": event['Name'],
+            "Date": start_date.strftime('%b %d %Y'),
+            "Time": start_date.strftime('%I:%M %p'),
+            "Register": REGISTER_URL.format(event_id=event['Id']),
+        })
+    return event_list
 
 
 @app.route("/")
 def main():
-    return render_template('main.html', selected_file=get_active_file()[0])
+    return render_template('main.html', selected_file=get_active_file())
+
 
 @app.route('/events', methods=['GET'])
 def upcoming_events():
+    connect_api()
+    return render_template('events.html', events=public_events(WA_API.GetUpcomingEvents()))
 
-    while(not WA_API.ConnectAPI(config['api']["key"])):
-        time.sleep(5)
 
-    upcoming_events = WA_API.GetUpcomingEvents()
-    upcoming_events = sorted(upcoming_events, key=lambda event: event['StartDate'])
-    event_list = []
-    for event in upcoming_events:
-        if not event['AccessLevel'] == 'AdminOnly':
-            if event['RegistrationsLimit']:
-                # print(event['RegistrationsLimit'], event['ConfirmedRegistrationsCount'])
-                spots_available = event['RegistrationsLimit'] - event['ConfirmedRegistrationsCount']
-                spots = None
-                if spots_available > 0:
-                    spots = str(spots_available) + 'Register'
-                else:
-                    spots = 'FULL'
-            start_date = WA_API.WADateToDateTime(event['StartDate'])
-            if 'test' not in event['Name'].lower():
-                event_list.append({
-                                    "Id": event["Id"],
-                                    "Name":event['Name'],
-                                    "Date": start_date.strftime('%b %d %Y'),
-                                    "Time": start_date.strftime('%I:%M %p'),
-                                    "Register":"http://makeict.wildapricot.org/event-" + str(event['Id']),
-                                  })
-
-            #       str(event['Id']))
-            # print(start_date.strftime('%b %d') + ' | ' + start_date.strftime('%I:%M %p') + 
-            #       ' | ' + event['Name'] + ' | ' + '<a href="http://makeict.wildapricot.org/event-' + 
-            #       str(event['Id']) + '" target="_blank">Register</a><br />')
-
-    return render_template('events.html', events=event_list)
-
-@app.route("/event/<eventId>")
-def event_details(eventId):
-    while(not WA_API.ConnectAPI(config['api']["key"])):
-        time.sleep(5)
-
-    event = WA_API.GetEventByID(eventId)
-
-    event_details = {
-        "Description": event["Details"]["DescriptionHtml"],
-        "Instructor": [tag.split(':')[1] for tag in event["Tags"]][0],
-    }
-
-    print(event_details)
-
-    return json.dumps(event_details)
+@app.route("/event/<int:event_id>")
+def event_details(event_id):
+    connect_api()
+    event = WA_API.GetEventByID(event_id)
+    return jsonify({
+        "Description": event.get("Details", {}).get("DescriptionHtml", ""),
+        "Instructor": instructor_from_tags(event.get("Tags")),
+    })
