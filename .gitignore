@@ -6,3 +6,7 @@ instance/
 *.db
 config.ini
 uploads/
+# Coverage output
+.coverage
+coverage.xml
+htmlcov/
